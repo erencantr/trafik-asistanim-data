@@ -1,11 +1,11 @@
 {
-  "updatedAt": "2026-11-30",
+  "updatedAt": "2026-12-02",
   "currency": "TRY",
   "source": "Opet & Aygaz Istanbul",
   "prices": {
-    "gasoline": 68.28,
-    "diesel": 84.51,
-    "lpg": 49.84,
+    "gasoline": 72.49,
+    "diesel": 88.15,
+    "lpg": 52.92,
     "electric": 9.45
   }
 }
