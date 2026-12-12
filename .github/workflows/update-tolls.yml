@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Depoyu çek
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Node.js kur
         uses: actions/setup-node@v4
@@ -29,4 +31,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add tolls.json
-          git diff --staged --quiet || (git commit -m "chore: güncel köprü ve otoyol tarifeleri yenilendi" && git push)
+          if git diff --staged --quiet; then
+            echo "tolls.json içinde değişiklik yok, commit atlandı."
+            exit 0
+          fi
+          git commit -m "chore: güncel köprü ve otoyol tarifeleri yenilendi"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
+          git push origin "HEAD:${GITHUB_REF_NAME:-main}"
