@@ -1,40 +1,141 @@
-name: Aylık Köprü ve Otoyol Tarife Güncelleyici
+name: Gunluk Akaryakit Fiyatlari
 
 on:
   schedule:
-    # Her ayın 1'inde saat 06:00 UTC (Türkiye saati 09:00) otomatik çalışır
-    - cron: '0 6 1 * *'
-  workflow_dispatch: # GitHub Actions sekmesinden istediğin an tek tuşla manuel çalıştırmanı sağlar
-
-permissions:
-  contents: write
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 jobs:
-  update-tolls:
+  update:
     runs-on: ubuntu-latest
     steps:
-      - name: Depoyu çek
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - uses: actions/checkout@v4
 
-      - name: Node.js kur
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+      - name: Guncel Fiyatlari Cek ve Kaydet
+        run: |
+          node -e '
+            const fs = require("fs");
 
-      - name: Tarifeleri kontrol et ve güncelle
-        run: node update_tolls.js
+            function readExisting() {
+              try {
+                if (fs.existsSync("fuel-prices.json")) {
+                  return JSON.parse(fs.readFileSync("fuel-prices.json", "utf8"));
+                }
+              } catch {}
+              return null;
+            }
 
-      - name: Değişiklik varsa tolls.json dosyasını commit et
+            function pickNum(obj) {
+              if (!obj || typeof obj !== "object") return 0;
+              const raw = obj.amount ?? obj.price ?? obj.fuelPrice ?? obj.value ?? 0;
+              const n = Number(String(raw).replace(",", "."));
+              return Number.isFinite(n) && n > 10 && n < 300 ? n : 0;
+            }
+
+            async function run() {
+              const prev = readExisting();
+              let gasoline = 0;
+              let diesel = 0;
+              let lpg = 0;
+
+              // 1. Benzin ve Motorin (Opet Istanbul - Il Kodu: 34)
+              try {
+                const opetRes = await fetch(
+                  "https://api.opet.com.tr/api/fuelprices/prices?ProvinceCode=34&IncludeAllProducts=true",
+                  {
+                    headers: {
+                      "User-Agent": "Mozilla/5.0",
+                      "Accept": "application/json, text/plain, */*",
+                    },
+                  }
+                );
+                if (!opetRes.ok) {
+                  throw new Error(`HTTP ${opetRes.status}`);
+                }
+                const opetJson = await opetRes.json();
+                const list = Array.isArray(opetJson)
+                  ? opetJson
+                  : Array.isArray(opetJson?.data)
+                    ? opetJson.data
+                    : [];
+
+                const anadoluRow =
+                  list.find((x) =>
+                    /anadolu/i.test(String(x?.districtName ?? x?.district ?? x?.regionName ?? ""))
+                  ) ?? list[0];
+
+                const items = Array.isArray(anadoluRow?.prices)
+                  ? anadoluRow.prices
+                  : Array.isArray(anadoluRow?.fuelPrices)
+                    ? anadoluRow.fuelPrices
+                    : [];
+
+                const findOpet = (keywords) => {
+                  for (const kw of keywords) {
+                    const found = items.find((p) =>
+                      String(p?.productName ?? p?.name ?? p?.fuelName ?? "")
+                        .toLocaleLowerCase("tr-TR")
+                        .includes(kw)
+                    );
+                    const val = pickNum(found);
+                    if (val > 0) return val;
+                  }
+                  return 0;
+                };
+
+                gasoline = findOpet(["kurşunsuz", "kursunsuz", "benzin", "v/max unleaded"]);
+                diesel = findOpet(["motorin", "dizel", "ultra force", "eco force"]);
+                console.log("Opet ham satir sayisi:", items.length, { gasoline, diesel });
+              } catch (e) {
+                console.warn("Opet hatasi:", e.message);
+              }
+
+              // 2. LPG / Otogaz (Aygaz Istanbul)
+              try {
+                const aygazRes = await fetch("https://www.aygaz.com.tr/otogaz-fiyatlari", {
+                  headers: { "User-Agent": "Mozilla/5.0" },
+                });
+                const html = await aygazRes.text();
+                const istBlock = html.match(/İSTANBUL[\s\S]{0,1200}?([3-7][0-9][.,][0-9]{2})/i);
+                if (istBlock) {
+                  const val = Number(istBlock[1].replace(",", "."));
+                  if (Number.isFinite(val) && val > 15 && val < 150) lpg = val;
+                }
+              } catch (e) {
+                console.warn("Aygaz hatasi:", e.message);
+              }
+
+              const finalGasoline = gasoline || prev?.prices?.gasoline || 68.16;
+              const finalDiesel = diesel || prev?.prices?.diesel || 88.65;
+              const fallbackLpg = finalGasoline ? Number((finalGasoline * 0.73).toFixed(2)) : 49.80;
+              const finalLpg = lpg || prev?.prices?.lpg || fallbackLpg;
+              const finalElectric = prev?.prices?.electric ?? 9.45;
+
+              const data = {
+                updatedAt: new Date().toISOString().slice(0, 10),
+                currency: "TRY",
+                source: "Opet & Aygaz Istanbul",
+                prices: {
+                  gasoline: finalGasoline,
+                  diesel: finalDiesel,
+                  lpg: finalLpg,
+                  electric: finalElectric,
+                },
+              };
+
+              fs.writeFileSync("fuel-prices.json", JSON.stringify(data, null, 2) + "\n");
+              console.log("Guncellendi:", data);
+            }
+
+            run().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+
+      - name: JSON Dosyasini Repoya Kaydet
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add tolls.json
-          if git diff --staged --quiet; then
-            echo "tolls.json içinde değişiklik yok, commit atlandı."
-            exit 0
-          fi
-          git commit -m "chore: güncel köprü ve otoyol tarifeleri yenilendi"
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
-          git push origin "HEAD:${GITHUB_REF_NAME:-main}"
+          git add fuel-prices.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: gunluk akaryakit fiyatlari" && git push)
